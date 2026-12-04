@@ -1,0 +1,15 @@
+/design-file/
+/figures/
+/runs/
+
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.DS_Store
+
+build/
+dist/
+*.egg-info/
+*.o
+*.so
+*.pth
