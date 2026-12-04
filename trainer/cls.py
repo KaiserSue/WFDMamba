@@ -7,6 +7,7 @@ from torch.optim import Optimizer
 
 from . import TRAINER
 from ._base_trainer import BaseTrainer
+from ._run_artifacts import ValidationBatch
 
 
 @TRAINER.register_module
@@ -37,12 +38,21 @@ class CLSTrainer(BaseTrainer):
         self.backward_term(loss, self.optim)
         return value
 
-    def get_val_loss(self, logits: torch.Tensor) -> tuple[float, int, int]:
+    def _measure_validation_batch(self, logits: torch.Tensor) -> ValidationBatch:
+        samples = self.targets.numel()
+        if samples < 1 or logits.shape != (samples, self.num_classes):
+            raise ValueError("Validation logits must contain one row per sample and one column per class")
         loss = cross_entropy(logits, self.targets, reduction="sum").item()
         if not math.isfinite(loss):
             raise FloatingPointError(f"Non-finite validation loss: {loss}")
-        correct = (logits.argmax(dim=1) == self.targets).sum().item()
-        return loss, correct, self.targets.numel()
+        topk = logits.argsort(dim=1, descending=True, stable=True)[:, :min(5, self.num_classes)]
+        matches = topk.eq(self.targets[:, None])
+        correct = torch.stack((matches[:, 0].sum(), matches.any(dim=1).sum())).tolist()
+        return ValidationBatch(loss, correct[0], correct[1], samples)
+
+    def get_val_loss(self, logits: torch.Tensor) -> tuple[float, int, int]:
+        batch = self._measure_validation_batch(logits)
+        return batch.loss_sum, batch.top1_correct, batch.samples
 
     def test(self) -> tuple[float, float]:
         return self.test_net()

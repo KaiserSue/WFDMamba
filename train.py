@@ -1,9 +1,10 @@
-import logging
 import re
 import runpy
 from argparse import ArgumentParser, Namespace
 from collections.abc import Sequence
 from pathlib import Path
+
+from trainer.run_session import RunConfigurationError, run_training, validate_logdir
 
 
 _PROJECT_ROOT = Path(__file__).resolve().parent
@@ -27,8 +28,7 @@ def _validate_config(cfg: Namespace) -> None:
         raise ValueError("mode must be 'train' and dist must be False")
     if type(fields.get("size")) is not int or cfg.size != 224:
         raise ValueError("size must be 224")
-    if not isinstance(fields.get("logdir"), str) or not cfg.logdir.strip():
-        raise ValueError("logdir must be a non-empty path")
+    validate_logdir(fields.get("logdir"))
 
     for name in ("data", "model", "optim", "trainer"):
         if not isinstance(fields.get(name), Namespace):
@@ -120,7 +120,9 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser = ArgumentParser(description="Train WFDMamba with a Python configuration file.")
     parser.add_argument("-c", "--config", required=True, type=Path)
     parser.add_argument("--data-root")
-    parser.add_argument("--output-dir")
+    output = parser.add_mutually_exclusive_group()
+    output.add_argument("--output-dir")
+    output.add_argument("--resume", type=Path, help="Resume from the original run's latest_ckpt.pth.")
     parser.add_argument("--device")
     parser.add_argument("--epochs", type=int)
     parser.add_argument("--train-batches", type=int, help="Maximum training batches per epoch.")
@@ -132,8 +134,6 @@ def main(argv: Sequence[str] | None = None) -> None:
     except Exception as exc:
         parser.error(f"{_PROJECT_ROOT / args.config}: {exc}")
 
-    if args.output_dir is not None:
-        cfg.logdir = args.output_dir
     if isinstance(cfg.data, Namespace) and args.data_root is not None:
         cfg.data.root = args.data_root
         if "root_dir" in vars(cfg.data):
@@ -145,14 +145,19 @@ def main(argv: Sequence[str] | None = None) -> None:
                 setattr(cfg.trainer, name, value)
     try:
         _validate_config(cfg)
+        if args.output_dir is not None and not args.output_dir.strip():
+            raise ValueError("--output-dir must be a non-empty path")
     except ValueError as exc:
         parser.error(f"{_PROJECT_ROOT / args.config}: {exc}")
-    cfg.logdir = str(_PROJECT_ROOT / cfg.logdir)
 
-    from trainer import get_trainer
-
-    logging.basicConfig(level=logging.INFO, format="%(message)s")
-    get_trainer(cfg).run()
+    try:
+        run_training(
+            cfg, config_path=(_PROJECT_ROOT / args.config).resolve(),
+            exact_output_dir=None if args.output_dir is None else _PROJECT_ROOT / args.output_dir,
+            resume_checkpoint=args.resume,
+        )
+    except RunConfigurationError as exc:
+        parser.error(f"{_PROJECT_ROOT / args.config}: {exc}")
 
 
 if __name__ == "__main__":
