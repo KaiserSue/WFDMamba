@@ -1,17 +1,19 @@
 import argparse
-import logging
 import math
 import re
 from collections.abc import Sequence
+from pathlib import Path
 
-from . import get_trainer
+from .run_session import run_training
 
 
 def _parse_config(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Train WFDMamba on a directory classification dataset.")
     parser.add_argument("--data-root", required=True, help="Directory containing train/ and val/.")
     parser.add_argument("--num-classes", required=True, type=int)
-    parser.add_argument("--output-dir", required=True)
+    output = parser.add_mutually_exclusive_group(required=True)
+    output.add_argument("--output-dir")
+    output.add_argument("--resume", type=Path, help="Resume from the original run's latest_ckpt.pth.")
     parser.add_argument("--batch-size", type=int, default=4)
     parser.add_argument("--epochs", type=int, default=1)
     parser.add_argument("--train-batches", type=int, help="Maximum training batches per epoch.")
@@ -22,6 +24,8 @@ def _parse_config(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--weight-decay", type=float, default=0.01)
     args = parser.parse_args(argv)
 
+    if args.output_dir is not None and not args.output_dir.strip():
+        parser.error("--output-dir must be a non-empty path")
     for name in ("num_classes", "batch_size", "epochs", "train_batches", "val_batches"):
         value = getattr(args, name)
         if value is not None and value < 1:
@@ -64,12 +68,13 @@ def _parse_config(argv: Sequence[str] | None = None) -> argparse.Namespace:
     optim = argparse.Namespace(lr=args.lr, weight_decay=args.weight_decay)
     return argparse.Namespace(
         mode="train", dist=False, size=size, logdir=args.output_dir, data=data, trainer=trainer, optim=optim,
+        resume_checkpoint=args.resume,
     )
 
 
 def main(argv: Sequence[str] | None = None) -> None:
-    logging.basicConfig(level=logging.INFO, format="%(message)s")
-    get_trainer(_parse_config(argv)).run()
+    cfg = _parse_config(argv)
+    run_training(cfg, exact_output_dir=cfg.logdir, resume_checkpoint=cfg.resume_checkpoint)
 
 
 if __name__ == "__main__":

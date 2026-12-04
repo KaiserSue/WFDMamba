@@ -3,6 +3,8 @@ import math
 import os
 import tempfile
 import uuid
+from collections.abc import Mapping
+from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 import matplotlib
@@ -10,26 +12,51 @@ import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt  # noqa: E402
 
+from ._atomic_io import write_json
+
+
+_METADATA = dict(schema_version=1, source='training_objective',
+                 aggregation='mean_of_step_rank_means')
+
 
 class LossRecorder:
-    def __init__(self, checkpoint_dir: str, filename: str = 'train_loss.json', logger=None):
+    def __init__(self, checkpoint_dir: str, filename: str = 'train_loss.json', logger=None, *,
+                 load_existing: bool = True):
         self.logger = logger
         self.checkpoint_dir = checkpoint_dir
         self.json_path = os.path.join(checkpoint_dir, filename)
         self.meta_path = os.path.splitext(self.json_path)[0] + '.meta.json'
-        self.records: Dict[str, float] = self.load_history()
+        self.records: Dict[str, float] = self.load_history() if load_existing else {}
+
+    def _validate_metadata(self) -> None:
+        with open(self.meta_path, 'r') as f:
+            actual = json.load(f)
+        if actual != _METADATA or type(actual.get('schema_version')) is not int:
+            raise ValueError(f'Incompatible training loss metadata: {self.meta_path}')
+
+    def committed_history(self, completed_epoch: int) -> Dict[int, float]:
+        if not os.path.exists(self.meta_path):
+            return {}
+        self._validate_metadata()
+        return {int(epoch): loss for epoch, loss in self.load_history().items()
+                if int(epoch) <= completed_epoch}
+
+    def synchronize_committed(self, loss_by_epoch: Mapping[int, float]) -> None:
+        for epoch, loss in loss_by_epoch.items():
+            if type(epoch) is not int or epoch < 1:
+                raise ValueError(f'Invalid epoch in committed training history: {epoch}')
+            if type(loss) not in (int, float) or not math.isfinite(loss):
+                raise ValueError(f'Invalid loss in committed training history at epoch {epoch}: {loss}')
+        records = {str(epoch): round(float(loss), 4) for epoch, loss in sorted(loss_by_epoch.items())}
+        write_json(Path(self.json_path), records)
+        write_json(Path(self.meta_path), _METADATA)
+        self.records = records
 
     def prepare_training_history(self, completed_epoch: int) -> None:
         if type(completed_epoch) is not int or completed_epoch < 0:
             raise ValueError('completed_epoch must be a non-negative integer')
-        metadata = dict(schema_version=1, source='training_objective',
-                        aggregation='mean_of_step_rank_means')
         if os.path.exists(self.meta_path):
-            with open(self.meta_path, 'r') as f:
-                actual = json.load(f)
-            if (not isinstance(actual, dict) or actual != metadata
-                    or type(actual.get('schema_version')) is not int):
-                raise ValueError(f'Incompatible training loss metadata: {self.meta_path}')
+            self._validate_metadata()
             self.truncate_after(completed_epoch + 1)
             return
 
@@ -48,7 +75,7 @@ class LossRecorder:
             json.dump(self.records, f)
         with tempfile.NamedTemporaryFile(mode='w', dir=self.checkpoint_dir,
                                          prefix='.train_loss.meta-', delete=False) as f:
-            json.dump(metadata, f)
+            json.dump(_METADATA, f)
             temp_path = f.name
         os.replace(temp_path, self.meta_path)
 
