@@ -6,7 +6,7 @@ import logging
 import shutil
 import argparse
 import torch
-from tensorboardX import SummaryWriter
+from torch.utils.tensorboard import SummaryWriter
 from typing import Callable
 from functools import partial
 from timm.data.constants import IMAGENET_DEFAULT_MEAN, IMAGENET_DEFAULT_STD
@@ -70,7 +70,9 @@ def init_checkpoint(cfg, datefmt=None):
 			cfg.model.model_kwargs['checkpoint_path'] = '{}/latest_ckpt.pth'.format(cfg.logdir)
 		else:
 			cfg.model.model_kwargs['checkpoint_path'] = '{}/{}'.format(cfg.logdir, checkpoint_path.split('/')[-1])
-		state_dict = torch.load(cfg.model.model_kwargs['checkpoint_path'], map_location='cpu')
+		state_dict = torch.load(cfg.model.model_kwargs['checkpoint_path'], map_location='cpu', weights_only=True)
+		if 'topk_recorder' not in state_dict or 'scheduler' not in state_dict:
+			raise ValueError('Resume requires a FMobileMamba training checkpoint. Use --weights to initialize from an older WFDMamba checkpoint.')
 		cfg.trainer.iter, cfg.trainer.epoch = state_dict['iter'], state_dict['epoch']
 		cfg.trainer.topk_recorder = state_dict['topk_recorder']
 	else:
@@ -82,15 +84,15 @@ def init_checkpoint(cfg, datefmt=None):
 					or '/' in logdir or '\\' in logdir):
 				raise ValueError('trainer.logdir_name must be a nonempty directory name without path separators')
 			cfg.logdir = '{}/{}'.format(cfg.trainer.checkpoint, logdir)
-			os.makedirs(cfg.logdir, exist_ok=True)
-			shutil.copy('{}.py'.format('/'.join(cfg.cfg_path.split('.'))), '{}/{}.py'.format(cfg.logdir, cfg.cfg_path.split('.')[-1]))
+			os.makedirs(cfg.logdir)
+			shutil.copy(cfg.cfg_path, cfg.logdir)
 		else:
 			cfg.logdir = None
 		cfg.trainer.iter, cfg.trainer.epoch = 0, 0
 		cfg.trainer.topk_recorder = dict()
 		cfg.trainer.topk_recorder = dict(net_top1=[], net_top5=[], net_E_top1=[], net_E_top5=[])
 	cfg.logger = get_logger(cfg, datefmt=datefmt) if cfg.master else None
-	cfg.writer = SummaryWriter(log_dir=cfg.logdir, comment='') if cfg.master else None
+	cfg.writer = SummaryWriter(log_dir=cfg.logdir) if cfg.master else None
 	log_msg(cfg.logger, f'==> Logging on master GPU: {cfg.logger_rank}')
 	# rm_zero_size_file(cfg.logdir) if cfg.master else None
 
