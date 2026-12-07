@@ -1,58 +1,74 @@
-import math
-from collections.abc import Mapping
-
 import torch
 from torch.nn.functional import cross_entropy
-from torch.optim import Optimizer
+from timm.utils import dispatch_clip_grad
+
+from util.net import reduce_tensor
+from util.util import update_log_term
 
 from . import TRAINER
 from ._base_trainer import BaseTrainer
-from ._run_artifacts import ValidationBatch
+from ._metrics_history import EpochValidation
 
 
 @TRAINER.register_module
 class CLSTrainer(BaseTrainer):
-    def set_input(self, batch: Mapping[str, torch.Tensor]) -> None:
-        self.imgs = batch["img"].to(self.device, dtype=torch.float32, non_blocking=True)
-        self.targets = batch["target"].to(self.device, non_blocking=True)
+    def set_input(self, inputs):
+        self.imgs = inputs['img'].to(self.device, non_blocking=True)
+        self.targets = inputs['target'].to(self.device, non_blocking=True)
+        self.bs = self.imgs.size(0)
 
-    def forward(self) -> torch.Tensor:
-        logits = self.net(self.imgs)
-        expected_shape = (self.imgs.size(0), self.num_classes)
-        if logits.shape != expected_shape:
-            raise ValueError(f"Expected logits shape {expected_shape}, got {tuple(logits.shape)}")
-        if not torch.isfinite(logits).all().item():
-            raise FloatingPointError("WFDMamba produced non-finite logits")
-        return logits
+    def forward(self, net=None):
+        net = self.net if net is None else net
+        self.outputs = {'out': net(self.imgs)}
 
-    def backward_term(self, loss: torch.Tensor, optim: Optimizer) -> None:
+    def backward_term(self, loss, optim):
         optim.zero_grad(set_to_none=True)
-        loss.backward()
-        optim.step()
+        if self.loss_scaler is not None:
+            self.loss_scaler(
+                loss, optim, clip_grad=self.cfg.loss.clip_grad,
+                parameters=self.net.parameters(), create_graph=self.cfg.loss.create_graph,
+            )
+        else:
+            loss.backward(retain_graph=self.cfg.loss.retain_graph)
+            if self.cfg.loss.clip_grad is not None:
+                dispatch_clip_grad(self.net.parameters(), value=self.cfg.loss.clip_grad)
+            optim.step()
 
-    def optimize_parameters(self) -> float:
-        loss = cross_entropy(self.forward(), self.targets)
-        value = loss.item()
-        if not math.isfinite(value):
-            raise FloatingPointError(f"Non-finite training loss: {value}")
+    def optimize_parameters(self):
+        if self.mixup_fn is not None:
+            self.imgs, self.targets = self.mixup_fn(self.imgs, self.targets)
+        with self.amp_autocast():
+            self.forward()
+            logits = self.outputs['out']
+            loss = self.loss_terms['CE'](logits, self.targets)
+        invalid = (~(torch.isfinite(loss) & torch.isfinite(logits).all())).float()
+        if reduce_tensor(invalid, self.world_size, sum_avg=False).item():
+            raise FloatingPointError('WFDMamba produced non-finite training logits or loss')
         self.backward_term(loss, self.optim)
+        self._update_ema()
+        value = reduce_tensor(loss, self.world_size).item()
+        update_log_term(self.log_terms['CE'], value, 1, self.master)
         return value
 
-    def _measure_validation_batch(self, logits: torch.Tensor) -> ValidationBatch:
-        samples = self.targets.numel()
-        if samples < 1 or logits.shape != (samples, self.num_classes):
-            raise ValueError("Validation logits must contain one row per sample and one column per class")
-        loss = cross_entropy(logits, self.targets, reduction="sum").item()
-        if not math.isfinite(loss):
-            raise FloatingPointError(f"Non-finite validation loss: {loss}")
-        topk = logits.argsort(dim=1, descending=True, stable=True)[:, :min(5, self.num_classes)]
-        matches = topk.eq(self.targets[:, None])
-        correct = torch.stack((matches[:, 0].sum(), matches.any(dim=1).sum())).tolist()
-        return ValidationBatch(loss, correct[0], correct[1], samples)
+    @torch.no_grad()
+    def get_val_loss(self):
+        loss_sum = cross_entropy(self.outputs['out'], self.targets, reduction='sum')
+        invalid = (~torch.isfinite(loss_sum)).float()
+        if reduce_tensor(invalid, self.world_size, sum_avg=False).item():
+            raise FloatingPointError('WFDMamba produced a non-finite validation loss')
+        reduced_loss = reduce_tensor(loss_sum, self.world_size, sum_avg=False)
+        sample_count = reduce_tensor(self.bs, self.world_size, sum_avg=False)
+        return reduced_loss.item(), int(sample_count.item()), True
 
-    def get_val_loss(self, logits: torch.Tensor) -> tuple[float, int, int]:
-        batch = self._measure_validation_batch(logits)
-        return batch.loss_sum, batch.top1_correct, batch.samples
-
-    def test(self) -> tuple[float, float]:
-        return self.test_net()
+    @torch.no_grad()
+    def test(self) -> EpochValidation:
+        top1, top5, loss, _ = self.test_net(self.net, name='net', collect_loss=True)
+        ema_top1 = ema_top5 = None
+        if self.net_E is not None:
+            ema_top1, ema_top5, _, _ = self.test_net(self.net_E, name='net_E')
+        if self.train_mode and self.master:
+            self.topk_recorder['net_top1'].append(top1)
+            self.topk_recorder['net_top5'].append(top5)
+            self.topk_recorder['net_E_top1'].append(ema_top1 if ema_top1 is not None else 0)
+            self.topk_recorder['net_E_top5'].append(ema_top5 if ema_top5 is not None else 0)
+        return EpochValidation(top1, top5, loss, ema_top1, ema_top5)

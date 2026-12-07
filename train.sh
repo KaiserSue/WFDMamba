@@ -4,7 +4,7 @@ set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
 python_bin="${PYTHON_BIN:-python}"
 process_count="${NPROC_PER_NODE:-1}"
-config_path="${CFG_PATH:-configs/wfdmamba/wfdmamba_tiny_fmobile.py}"
+config_path="${CFG_PATH:-configs/wfdmamba/wfdmamba_tiny.py}"
 
 if [[ ! "$process_count" =~ ^[1-9][0-9]*$ ]]; then
     echo "NPROC_PER_NODE must be a positive integer" >&2
@@ -22,7 +22,7 @@ if (( process_count > 1 )); then
     command+=(-m torch.distributed.run --nnodes=1 "--nproc_per_node=$process_count"
         "--master_port=${MASTER_PORT:-29500}")
 fi
-command+=(train_fmobile.py -c "$config_path" "$@")
+command+=(train.py -c "$config_path" "$@")
 
 if "$dry_run"; then
     printf '%q ' "${command[@]}"

@@ -72,7 +72,7 @@ def init_checkpoint(cfg, datefmt=None):
 			cfg.model.model_kwargs['checkpoint_path'] = '{}/{}'.format(cfg.logdir, checkpoint_path.split('/')[-1])
 		state_dict = torch.load(cfg.model.model_kwargs['checkpoint_path'], map_location='cpu', weights_only=True)
 		if 'topk_recorder' not in state_dict or 'scheduler' not in state_dict:
-			raise ValueError('Resume requires a FMobileMamba training checkpoint. Use --weights to initialize from an older WFDMamba checkpoint.')
+			raise ValueError('Resume requires a WFDMamba checkpoint compatible with the current trainer. Use --weights to initialize from an older checkpoint.')
 		cfg.trainer.iter, cfg.trainer.epoch = state_dict['iter'], state_dict['epoch']
 		cfg.trainer.topk_recorder = state_dict['topk_recorder']
 	else:
