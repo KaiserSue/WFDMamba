@@ -9,6 +9,7 @@ import torch
 from torch.utils.tensorboard import SummaryWriter
 from typing import Callable
 from functools import partial
+from pathlib import Path
 from timm.data.constants import IMAGENET_DEFAULT_MEAN, IMAGENET_DEFAULT_STD
 from torchvision import datasets, transforms
 # from mmcv import Config
@@ -132,10 +133,14 @@ def log_cfg(cfg):
 	log_msg(cfg.logger, f'==> ********** cfg ********** \n{cfg.cfg_str}')
 
 
+def get_run_log_path(cfg):
+	return Path(cfg.logdir) / f'log_{cfg.mode}.txt'
+
+
 def get_logger(cfg, mode='a+', datefmt=None):
 	log_format = '%(asctime)s - %(message)s'
 	logging.basicConfig(stream=sys.stdout, level=logging.INFO, format=log_format, datefmt=datefmt or '%m/%d %I:%M:%S %p')
-	fh = logging.FileHandler('{}/log_{}.txt'.format(cfg.logdir, cfg.mode), mode=mode)
+	fh = logging.FileHandler(get_run_log_path(cfg), mode=mode, encoding='utf-8')
 	fh.setFormatter(logging.Formatter(log_format, datefmt=datefmt))
 	logger = logging.getLogger()
 	logger.addHandler(fh)

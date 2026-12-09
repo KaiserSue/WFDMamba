@@ -1,12 +1,42 @@
 import argparse
+from datetime import datetime
 from pathlib import Path
+import sys
+import traceback
 
 import torch
 
 from configs import get_cfg
 from trainer import get_trainer
 from util.net import init_training
-from util.util import init_checkpoint
+from util.util import get_run_log_path, init_checkpoint
+
+
+class _RunFailureLog:
+    """Append worker failures to the run log before distributed cleanup."""
+
+    def __init__(self, cfg):
+        path = [str(get_run_log_path(cfg)) if cfg.master else None]
+        if cfg.dist:
+            torch.distributed.broadcast_object_list(path, src=cfg.logger_rank)
+        self.path = Path(path[0])
+        self.rank = cfg.rank
+        self.mode = cfg.mode
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, error, tb):
+        if not isinstance(error, (Exception, KeyboardInterrupt)):
+            return
+        timestamp = datetime.now().isoformat(sep=' ', timespec='milliseconds')
+        header = f'{timestamp} - Run failed (mode={self.mode}, rank {self.rank})\n'
+        traceback_text = ''.join(traceback.format_exception(exc_type, error, tb))
+        try:
+            with self.path.open('a', encoding='utf-8', errors='backslashreplace') as log:
+                log.write(header + traceback_text)
+        except OSError as log_error:
+            print(f'Could not append the failure to {self.path}: {log_error}', file=sys.stderr)
 
 
 def main(argv=None):
@@ -27,7 +57,8 @@ def main(argv=None):
     init_training(cfg)
     init_checkpoint(cfg)
     try:
-        get_trainer(cfg).run()
+        with _RunFailureLog(cfg):
+            get_trainer(cfg).run()
     finally:
         if cfg.writer is not None:
             cfg.writer.close()
