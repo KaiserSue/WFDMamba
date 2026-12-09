@@ -13,6 +13,7 @@ from util.net import get_timepc, reduce_tensor
 from optim.scheduler import get_scheduler
 from data import get_loader
 from model import WFDMamba
+from model.deployment import fold_reparameterized_layers
 from optim import get_optim
 from loss import get_loss_terms
 from timm.data import Mixup
@@ -342,6 +343,24 @@ class BaseTrainer:
                     train_loader = iter(self.train_loader)
         self._finish()
 
+    def _build_evaluation_model(self, net, name):
+        distributed = isinstance(net, NativeDDP)
+        source = net.module if distributed else net
+        evaluation_model = copy.deepcopy(source).eval()
+        if distributed and net.broadcast_buffers:
+            group = net.process_group
+            root = torch.distributed.get_global_rank(group, 0)
+            for buffer_name, buffer in evaluation_model.named_buffers():
+                if buffer_name not in net.parameters_to_ignore:
+                    torch.distributed.broadcast(buffer, src=root, group=group)
+
+        # The replacement convolutions initialize weights before copying the fused values.
+        device = next(evaluation_model.parameters()).device
+        with torch.random.fork_rng(devices=[device] if device.type == 'cuda' else []):
+            folded = fold_reparameterized_layers(evaluation_model)
+        log_msg(self.logger, f'==> Deploy evaluation ({name}): folded {folded} Rep layers')
+        return evaluation_model
+
     @torch.no_grad()
     def test_net(self, net, name='', vis=True, collect_loss=False):
         if collect_loss and not hasattr(self, 'get_val_loss'):
@@ -353,12 +372,12 @@ class BaseTrainer:
         total_loss_sum = 0.0
         total_sample_cnt = 0
         loss_valid = True
-        net.eval()
+        evaluation_model = self._build_evaluation_model(net, name)
         while batch_idx < test_length:
             t1 = get_timepc()
             batch_idx += 1
             self.set_input(next(test_loader))
-            self.forward(net)
+            self.forward(evaluation_model)
             if self.cfg.dist:
                 # Ignore the padding DistributedSampler adds when the split is uneven.
                 remaining = (self.cfg.data.test_length + self.world_size - 1 - self.rank) // self.world_size
