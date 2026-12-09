@@ -249,7 +249,7 @@ class RepConv(nn.Module):
 
         self.deploy = deploy
         if self.deploy:
-            # deploy=True loads fused weights. This path is untested pending validation integration.
+            # Construct the fused layout for loading deployed weights.
             self.reparam = nn.Conv2d(channels, channels, kernel_size=3, padding=1, bias=True)
             return
 
