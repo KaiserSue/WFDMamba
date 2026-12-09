@@ -5,8 +5,9 @@ select_wt_entry() {
     case "$1" in
         ssm) printf '%s\n' train.py ;;
         conv) printf '%s\n' train_wt_conv.py ;;
+        rep) printf '%s\n' train_rep_local.py ;;
         *)
-            printf 'WT_BRANCH must be ssm or conv, got %q\n' "$1" >&2
+            printf 'WT_BRANCH must be ssm, conv, or rep, got %q\n' "$1" >&2
             return 2
             ;;
     esac
