@@ -29,10 +29,14 @@ from ._metrics_history import EpochMetrics, EpochValidation, MetricsHistory
 from ._model_logging import log_model_configuration, log_model_stats
 
 
+def build_network(cfg):
+    return WFDMamba(cfg.model_kwargs['num_classes'], stage_depths=cfg.model_kwargs['stage_depths'])
+
+
 def build_model(cfg, weights=None):
     if cfg.name != 'WFDMamba':
         raise ValueError(f'Unsupported model: {cfg.name}')
-    net = WFDMamba(cfg.model_kwargs['num_classes'], stage_depths=cfg.model_kwargs['stage_depths'])
+    net = build_network(cfg)
     if weights:
         checkpoint = torch.load(weights, map_location='cpu', weights_only=True)
         net.load_state_dict(checkpoint['net'], strict=True)

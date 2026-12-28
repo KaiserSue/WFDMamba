@@ -38,6 +38,7 @@ data.test_transforms = [
 # =========> model <=================================
 model = _Namespace()
 model.name = 'WFDMamba'
+model.global_ratio = (0.25, 0.5, 0.75)  # FFT channel fractions when if_spilt=on
 model.model_kwargs = dict(checkpoint_path='', num_classes=data.nb_classes, stage_depths=(1, 2, 1))
 
 # =========> optimizer <=================================
