@@ -13,6 +13,7 @@ from util.net import get_timepc, reduce_tensor
 from optim.scheduler import get_scheduler
 from data import get_loader
 from model import WFDMamba
+from model._wfdmamba_blocks import FrequencyGuidedSS2D
 from model.deployment import fold_reparameterized_layers
 from optim import get_optim
 from loss import get_loss_terms
@@ -33,10 +34,13 @@ def build_network(cfg):
     return WFDMamba(cfg.model_kwargs['num_classes'], stage_depths=cfg.model_kwargs['stage_depths'])
 
 
-def build_model(cfg, weights=None):
+def build_model(cfg, weights=None, *, fft_alpha=0.2):
     if cfg.name != 'WFDMamba':
         raise ValueError(f'Unsupported model: {cfg.name}')
     net = build_network(cfg)
+    for branch in net.modules():
+        if isinstance(branch, FrequencyGuidedSS2D):
+            branch.frequency_scale.alpha = fft_alpha
     if weights:
         checkpoint = torch.load(weights, map_location='cpu', weights_only=True)
         net.load_state_dict(checkpoint['net'], strict=True)
@@ -63,7 +67,7 @@ class BaseTrainer:
             raise ValueError('Validation and checkpoint intervals must be positive')
         weights = cfg.weights or cfg.model.model_kwargs['checkpoint_path']
         log_msg(self.logger, f'==> Building {cfg.model.name} on {self.device}')
-        self.net = build_model(cfg.model, weights).to(self.device)
+        self.net = build_model(cfg.model, weights, fft_alpha=cfg.fft_alpha).to(self.device)
         self.net.eval()
         if self.master:
             log_model_configuration(self.logger, self.net, cfg.cfg_path, cfg.size)

@@ -130,11 +130,15 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description='Train or validate WFDMamba.')
     parser.add_argument('-c', '--cfg-path', default='configs/wfdmamba/wfdmamba_tiny.py')
     parser.add_argument('-m', '--mode', choices=('train', 'test'), default='train')
+    parser.add_argument('--fft-alpha', type=float, default=0.2,
+                        help='FFT step modulation strength, 0 < alpha < 1 (default: 0.2).')
     parser.add_argument('--weights', type=Path, help='Initialize from a WFDMamba checkpoint.')
     parser.add_argument('--dist-url', default='env://')
     parser.add_argument('--logger-rank', type=int, default=0)
     parser.add_argument('opts', nargs=argparse.REMAINDER, metavar='path.key=value')
     cfg = get_cfg(parser.parse_args(argv))
+    if not isinstance(cfg.fft_alpha, float) or not 0 < cfg.fft_alpha < 1:
+        parser.error('--fft-alpha must satisfy 0 < alpha < 1')
     if cfg.weights is not None and cfg.trainer.resume_dir:
         parser.error('--weights and trainer.resume_dir cannot be combined')
     if cfg.mode == 'test' and cfg.weights is None and not cfg.trainer.resume_dir:
