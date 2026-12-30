@@ -8,6 +8,9 @@ from pathlib import Path
 import sys
 import traceback
 
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
 import torch
 from torch import nn
 
@@ -72,7 +75,7 @@ def log_model_configuration(
     cfg_path: Path,
     input_size: int,
 ) -> None:
-    from train_rep_local import log_rep_model_configuration
+    from trainer.train_rep_local import log_rep_model_configuration
 
     log_rep_model_configuration(logger, net, cfg_path, input_size)
     if isinstance(net, WFDMambaChannelSplit):

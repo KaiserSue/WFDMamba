@@ -37,8 +37,8 @@ if [[ "$if_spilt" == true && "$WT_BRANCH" != rep ]]; then
     exit 2
 fi
 case "$WT_BRANCH" in
-    ssm|rep) entry=train.py ;;
-    conv) entry=train_wt_conv.py ;;
+    ssm|rep) entry=trainer/train.py ;;
+    conv) entry=trainer/train_wt_conv.py ;;
     *)
         printf 'WT_BRANCH must be auto, ssm, conv, or rep, got %q\n' "$WT_BRANCH" >&2
         exit 2
