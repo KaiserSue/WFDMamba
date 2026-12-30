@@ -1,21 +1,21 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-select_wt_entry() {
-    case "$1" in
-        ssm|rep) printf '%s\n' train.py ;;
-        conv) printf '%s\n' train_wt_conv.py ;;
-        *)
-            printf 'WT_BRANCH must be ssm, conv, or rep, got %q\n' "$1" >&2
-            return 2
-            ;;
-    esac
-}
+# ==================== 训练参数（环境变量可覆盖默认值） ====================
+# 示例：FFT_ALPHA=0.5 bash train.sh --dry-run
+FFT_ALPHA="${FFT_ALPHA-0.2}"                  # FFT 步长调制强度，0 < alpha < 1
+if_spilt="${if_spilt-false}"                  # true 开启通道拆分，自动选择 rep
+if_use_decrease="${if_use_decrease-false}"    # rep 调制方向，false 为加，true 为减
+WT_BRANCH="${WT_BRANCH-auto}"                 # auto / ssm / conv / rep，auto 默认 ssm
+FFT_MODULATION="${FFT_MODULATION-auto}"       # rep 可选 on / off，auto 默认 on，off 时 alpha 无效
+
+CFG_PATH="${CFG_PATH:-configs/wfdmamba/wfdmamba_tiny.py}"
+PYTHON_BIN="${PYTHON_BIN:-python}"
+NPROC_PER_NODE="${NPROC_PER_NODE:-1}"         # 单机进程数
+MASTER_PORT="${MASTER_PORT:-29500}"           # 多进程通信端口
+# ==================== 参数检查与启动 ====================
 
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
-# if_spilt=true bash train.sh selects the channel-split RepConv model.
-if_spilt="${if_spilt-false}"
-if_use_decrease="${if_use_decrease-false}"
 for name in if_spilt if_use_decrease; do
     case "${!name}" in
         true|false) ;;
@@ -26,35 +26,45 @@ for name in if_spilt if_use_decrease; do
     esac
 done
 
-wt_branch="${WT_BRANCH-ssm}"
-if [[ "$if_spilt" == true ]]; then
-    wt_branch="${WT_BRANCH-rep}"
-    if [[ "$wt_branch" != rep ]]; then
-        printf 'if_spilt=true requires WT_BRANCH=rep, got %q\n' "$wt_branch" >&2
-        exit 2
+if [[ "$WT_BRANCH" == auto ]]; then
+    WT_BRANCH=ssm
+    if [[ "$if_spilt" == true ]]; then
+        WT_BRANCH=rep
     fi
 fi
-entry=$(select_wt_entry "$wt_branch")
-python_bin="${PYTHON_BIN:-python}"
-process_count="${NPROC_PER_NODE:-1}"
-config_path="${CFG_PATH:-configs/wfdmamba/wfdmamba_tiny.py}"
+if [[ "$if_spilt" == true && "$WT_BRANCH" != rep ]]; then
+    printf 'if_spilt=true requires WT_BRANCH=rep, got %q\n' "$WT_BRANCH" >&2
+    exit 2
+fi
+case "$WT_BRANCH" in
+    ssm|rep) entry=trainer/train.py ;;
+    conv) entry=trainer/train_wt_conv.py ;;
+    *)
+        printf 'WT_BRANCH must be auto, ssm, conv, or rep, got %q\n' "$WT_BRANCH" >&2
+        exit 2
+        ;;
+esac
 
-command=(env "WT_BRANCH=$wt_branch")
-if [[ "$wt_branch" == rep ]]; then
-    fft_modulation="${FFT_MODULATION-on}"
-    case "$fft_modulation" in
-        on|off) command+=("FFT_MODULATION=$fft_modulation" "if_spilt=$if_spilt" "if_use_decrease=$if_use_decrease") ;;
+command=(env "WT_BRANCH=$WT_BRANCH")
+if [[ "$WT_BRANCH" == rep ]]; then
+    if [[ "$FFT_MODULATION" == auto ]]; then
+        FFT_MODULATION=on
+    fi
+    case "$FFT_MODULATION" in
+        on|off) command+=("FFT_MODULATION=$FFT_MODULATION" "if_spilt=$if_spilt" "if_use_decrease=$if_use_decrease") ;;
         *)
-            printf 'FFT_MODULATION must be on or off, got %q\n' "$fft_modulation" >&2
+            printf 'FFT_MODULATION must be auto, on or off, got %q\n' "$FFT_MODULATION" >&2
             exit 2
             ;;
     esac
-elif [[ -v FFT_MODULATION ]]; then
-    printf 'FFT_MODULATION (on or off) requires WT_BRANCH=rep, got %q\n' "$wt_branch" >&2
+elif [[ "$FFT_MODULATION" != auto ]]; then
+    printf 'FFT_MODULATION (on or off) requires WT_BRANCH=rep, got %q\n' "$WT_BRANCH" >&2
     exit 2
+else
+    unset FFT_MODULATION
 fi
 
-if [[ ! "$process_count" =~ ^[1-9][0-9]*$ ]]; then
+if [[ ! "$NPROC_PER_NODE" =~ ^[1-9][0-9]*$ ]]; then
     echo "NPROC_PER_NODE must be a positive integer" >&2
     exit 2
 fi
@@ -65,12 +75,12 @@ if [[ "${1:-}" == --dry-run ]]; then
     shift
 fi
 
-command+=("$python_bin")
-if (( process_count > 1 )); then
-    command+=(-m torch.distributed.run --nnodes=1 "--nproc_per_node=$process_count"
-        "--master_port=${MASTER_PORT:-29500}")
+command+=("$PYTHON_BIN")
+if (( NPROC_PER_NODE > 1 )); then
+    command+=(-m torch.distributed.run --nnodes=1 "--nproc_per_node=$NPROC_PER_NODE"
+        "--master_port=$MASTER_PORT")
 fi
-command+=("$entry" -c "$config_path" "$@")
+command+=("$entry" -c "$CFG_PATH" --fft-alpha "$FFT_ALPHA" "$@")
 
 if "$dry_run"; then
     printf '%q ' "${command[@]}"

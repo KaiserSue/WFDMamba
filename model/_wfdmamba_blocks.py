@@ -319,6 +319,8 @@ class FrequencyDeltaScale(nn.Module):
         self.tau = tau
         self.filter_weight = nn.Parameter(torch.empty(channels, height, width // 2 + 1, 2))
         nn.init.normal_(self.filter_weight, std=0.02)
+        # One real/imaginary bias pair per channel, shared across frequency bins.
+        self.filter_bias = nn.Parameter(torch.zeros(channels, 1, 1, 2))
         self.query_proj = nn.Conv2d(channels, channels, kernel_size=1, bias=False)
         self.frequency_proj = nn.Conv2d(channels, channels, kernel_size=1, bias=False)
 
@@ -331,7 +333,8 @@ class FrequencyDeltaScale(nn.Module):
     def _reconstruct(self, x: Tensor) -> Tensor:
         spectrum = torch.fft.rfft2(x.float(), norm="ortho")
         weight = torch.view_as_complex(self.filter_weight.float().contiguous())
-        return torch.fft.irfft2(spectrum * weight, s=self.spatial_shape, norm="ortho")
+        bias = torch.view_as_complex(self.filter_bias.float().contiguous())
+        return torch.fft.irfft2(spectrum * weight + bias, s=self.spatial_shape, norm="ortho")
 
 
 def _positive_scale(similarity: Tensor, alpha: float, tau: float) -> Tensor:
